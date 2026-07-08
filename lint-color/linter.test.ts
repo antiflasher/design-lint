@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ansi } from "./helpers.js";
-import { TAILWIND_COLOR_PREFIXES, TAILWIND_SPECTRAL_COLORS } from "./shared.js";
-import { createLinter } from "./linter.js";
+import { TAILWIND_COLOR_PREFIXES, TAILWIND_SPECTRAL_COLORS } from "./classify.ts";
+import { createLinter } from "./linter.ts";
 
 type Rules = Record<string, { enabled: boolean }>;
 
@@ -56,6 +56,60 @@ function checkCss(line: string, rules: Rules) {
   return createLinter(rules, minimalTokens, ansi).lintCssSource(line, false).violations;
 }
 
+// Finding #5 — bracketed candidates must reach the pipeline uncorrupted.
+// Before the bracket-aware splitter, normalizeTwToken split on the LAST ":",
+// so an arbitrary value's inner colon mangled the token: "text-[x:bg-nope]"
+// became "bg-nope]", which false-fired no-undefined-token with a garbage
+// message. The base must be kept whole so the inner ":" is never a variant
+// separator (out of scope: making rules FIRE on named colors in arbitrary
+// values — that is de-corrupted only here).
+describe("bracket-aware token splitting (finding #5)", () => {
+  // no-raw-css-color is disabled here so these tests isolate SPLIT integrity;
+  // that named colors in arbitrary values now FIRE (issue 03) is covered by
+  // no-raw-css-color's own suite.
+  const enabled = {
+    "no-undefined-token": { enabled: true },
+    "no-raw-css-color": { enabled: false },
+  };
+
+  it("does not corrupt an arbitrary value whose inner colon tail looks like a color class", () => {
+    const el = `<div className="text-[x:bg-nope]" />`;
+    expect(checkTailwind(el, enabled)).toHaveLength(0);
+  });
+
+  it("keeps text-[color:red] whole — no variant split on the inner colon", () => {
+    const el = `<div className="text-[color:red]" />`;
+    expect(checkTailwind(el, enabled)).toHaveLength(0);
+  });
+
+  it("still resolves a genuinely undefined token behind the same prefix", () => {
+    const el = `<div className="text-nope" />`;
+    expect(checkTailwind(el, enabled)).toHaveLength(1);
+  });
+});
+
+// Quoted content inside an arbitrary value splits exactly as Tailwind splits it
+// (vendored segment, ADR 0002): the quoted ":" is neither a variant separator
+// nor corrupted into a garbage base.
+describe("quote-aware token splitting (segment parity)", () => {
+  const enabled = {
+    "no-undefined-token": { enabled: true },
+    "no-spectral-color": { enabled: true },
+    "no-opacity-modifier": { enabled: true },
+    "no-dark-variant": { enabled: true },
+  };
+
+  it("bg-[url('a:b.png')] passes end-to-end with no false violation", () => {
+    const el = `<div className="bg-[url('a:b.png')]" />`;
+    expect(checkTailwind(el, enabled)).toHaveLength(0);
+  });
+
+  it("a quoted '/' is not a Modifier — no opacity violation fires", () => {
+    const el = `<div className="bg-[url('a/b.png')]" />`;
+    expect(checkTailwind(el, enabled)).toHaveLength(0);
+  });
+});
+
 describe("linter gating — per-rule enable/disable via config", () => {
   describe("no-opacity-modifier", () => {
     const el = `<div className="bg-primary/50" />`;
@@ -100,7 +154,6 @@ describe("linter gating — per-rule enable/disable via config", () => {
   });
 
   describe("no-undefined-token", () => {
-    // "primary-foreground" is not in semanticSet → fires
     const el = `<div className="text-primary-foreground" />`;
 
     it("catches text-primary-foreground when enabled", () => {

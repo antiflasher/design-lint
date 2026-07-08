@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { ansi, type CheckTokenFn } from "../helpers.js";
+import { ansi, runTokenRuleOnSource, type CheckTokenFn } from "../helpers.js";
 import {
   TAILWIND_COLOR_PREFIXES,
   TAILWIND_SPECTRAL_COLORS,
-  runTokenRuleOnSource,
-} from "../shared.js";
+} from "../classify.ts";
 
 const { checkToken } = (await import("./token-constraints.js")) as {
   checkToken: CheckTokenFn;
@@ -76,7 +75,6 @@ describe("token-constraints", () => {
       expect(result).toHaveLength(1);
     });
 
-    // hover: tokens must also match allowed["hover:"] after clearing the prefix allow list
     it("reports hover:text-primary (passes allow list but lacks -hover suffix)", () => {
       const el = `<div className="hover:text-primary" />`;
       const result = lint(el);
@@ -85,6 +83,14 @@ describe("token-constraints", () => {
 
     it("reports hover:bg-muted (passes deny but lacks -hover suffix)", () => {
       const el = `<div className="hover:bg-muted" />`;
+      const result = lint(el);
+      expect(result).toHaveLength(1);
+    });
+
+    // The -hover constraint applies to compound hover variants (group-hover:/peer-hover:)
+    // exactly as to a bare hover:.
+    it("reports group-hover:text-primary (compound hover variant)", () => {
+      const el = `<div className="group-hover:text-primary" />`;
       const result = lint(el);
       expect(result).toHaveLength(1);
     });
@@ -145,9 +151,16 @@ describe("token-constraints", () => {
       expect(result).toHaveLength(0);
     });
 
-    // link-hover matches "link*" in the text allow list AND "*-hover" in allowed["hover:"]
     it("allows hover:text-link-hover (clears allow list and hover constraint)", () => {
       const el = `<div className="hover:text-link-hover" />`;
+      const result = lint(el);
+      expect(result).toHaveLength(0);
+    });
+
+    // The hover check is driven by parsed Tailwind variants, not a "hover:" substring:
+    // a "hover:" inside an arbitrary variant's brackets is not a hover variant.
+    it("does not trigger the hover constraint on a bracket-embedded 'hover:'", () => {
+      const el = `<div className="[@media(hover:hover)]:text-primary" />`;
       const result = lint(el);
       expect(result).toHaveLength(0);
     });
